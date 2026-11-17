@@ -69,6 +69,24 @@ done
 
 Builder — `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, штатная checksum verification. Runtime — `debian:trixie-slim`, подписанный официальный PGDG с проверенным fingerprint. Только один client major, UID/GID999, без Go/toolchain/server/HTTP listener. Fresh builds получают обновления patch-пакетов; смена Debian/Alpine ветки требует осознанной миграции. Floating build inputs не обещают bit-for-bit reproduction по git SHA; resolved Supercronic version и Go buildinfo включены в image под `/usr/share/postgres-backup-client/`. MIT/license notices зависимостей сохранены там же.
 
+## Автоматические сборки и отчёты
+
+GitHub Actions запускает восемь build → same-major restore smoke → Trivy jobs: 15–18 × amd64/arm64. PR ничего не публикует. Push в main, ручной запуск и ежедневный `23 4 * * *` UTC публикуют только после успеха всей матрицы. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
+
+Publishing загружает **проверенные Docker archives**, проверяет SHA256 и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Все четыре immutable multiarch manifests проверяются до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
+
+Actions artifacts `image-<M>-<architecture>` содержат `image.tar`, `smoke.log`, полный `report.json`, `gate.json`, image inspect, Trivy/DB identity и `metadata.txt` с resolved Supercronic, Go buildinfo и pg_dump version. Artifact `published-digests` содержит фактические registry digests architecture images и multiarch manifests. Image artifacts хранятся 14 дней, digest reports — 90 дней; immutable registry tags остаются ссылками на опубликованный результат.
+
+Полный Trivy report включает OS и library/Go findings всех severity, включая unfixed. Publication gate запрещает только HIGH/CRITICAL с доступным исправлением: `--ignore-unfixed --exit-code 1`. Ignore/VEX-файлов нет. Успех gate **не означает ноль CVE** и не заменяет анализ применимости. Например, локальная проверка первоначального runtime обнаружила 416 findings (109 HIGH без исправления), а в сравниваемом upstream 18 — 1114 (194 исправляемых HIGH/CRITICAL); числа зависят от image digest и версии vulnerability DB, не являются классификацией отчёта Arcane.
+
+```sh
+CONTAINER_ENGINE=podman BACKUP_IMAGE=localhost/postgres-backup-client:18 \
+  COMPARE_IMAGE=docker.io/prodrigestivill/postgres-backup-local:18 \
+  SCAN_OUTPUT_DIR=artifacts/scans/18 bash tests/scan.sh
+```
+
+`COMPARE_IMAGE` необязателен. Script сохраняет точные Docker archives, разрешает официальный Trivy image в один digest и использует одну downloaded DB для обоих images, полных reports и gate. `comparison.txt` сопоставляет severity, fixed/unfixed и пакеты. Полные отчёты остаются и при отказе gate; gate применяется только к новому image.
+
 ## Благодарности
 
 Проект вдохновлён [postgres-backup-local](https://github.com/prodrigestivill/docker-postgres-backup-local). Скрипты резервного копирования и ротации адаптированы из этого проекта и распространяются с сохранением исходных MIT-уведомлений

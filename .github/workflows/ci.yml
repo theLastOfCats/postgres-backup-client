@@ -1,0 +1,116 @@
+name: Build, test and publish
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *'
+
+permissions:
+  contents: read
+
+# Serialize releases on a branch; an older run must not overwrite newer tags.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  resolve:
+    runs-on: ubuntu-latest
+    outputs:
+      supercronic_version: ${{ steps.version.outputs.version }}
+    steps:
+      - name: Resolve stable Supercronic
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(docker run --rm --pull=always -e GOTOOLCHAIN=local docker.io/library/golang:alpine3.24 go list -m -f '{{.Version}}' github.com/aptible/supercronic@latest)"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  verify:
+    needs: resolve
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        major: [15, 16, 17, 18]
+        arch: [amd64, arm64]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up QEMU
+        if: matrix.arch == 'arm64'
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Build image
+        env:
+          MAJOR: ${{ matrix.major }}
+          ARCH: ${{ matrix.arch }}
+          SUPERCRONIC_VERSION: ${{ needs.resolve.outputs.supercronic_version }}
+        run: |
+          set -euo pipefail
+          docker buildx build --platform "linux/$ARCH" --pull --no-cache --load \
+            --build-arg "PG_MAJOR=$MAJOR" \
+            --build-arg "SUPERCRONIC_VERSION=$SUPERCRONIC_VERSION" \
+            --build-arg "VCS_REF=$GITHUB_SHA" \
+            --tag "backup-test:$MAJOR-$ARCH" .
+      - name: Smoke test
+        env:
+          MAJOR: ${{ matrix.major }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p "artifacts/$MAJOR/$ARCH"
+          CONTAINER_ENGINE=docker BACKUP_IMAGE="backup-test:$MAJOR-$ARCH" \
+            TEST_PG_MAJOR="$MAJOR" DOCKER_DEFAULT_PLATFORM="linux/$ARCH" \
+            bash tests/smoke.sh 2>&1 | tee "artifacts/$MAJOR/$ARCH/smoke.log"
+      - name: Scan tested image
+        env:
+          MAJOR: ${{ matrix.major }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          CONTAINER_ENGINE=docker BACKUP_IMAGE="backup-test:$MAJOR-$ARCH" \
+            SCAN_OUTPUT_DIR="artifacts/$MAJOR/$ARCH" bash tests/scan.sh
+      - name: Upload reports and tested image
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-${{ matrix.major }}-${{ matrix.arch }}
+          path: artifacts/${{ matrix.major }}/${{ matrix.arch }}/
+          if-no-files-found: warn
+          retention-days: 14
+
+  publish:
+    if: github.event_name != 'pull_request'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: image-*
+          path: artifacts
+      - name: Publish verified archives
+        env:
+          IMAGE: ghcr.io/thelastofcats/postgres-backup-client
+        run: bash .github/scripts/publish.sh
+      - name: Upload published digest report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: published-digests
+          path: artifacts/published-digests.txt
+          if-no-files-found: warn
+          retention-days: 90
