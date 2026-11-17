@@ -46,7 +46,9 @@ for spec in "$source:source:source_admin" "$target:target:target_admin"; do
     -e POSTGRES_USER="$admin" -e POSTGRES_PASSWORD=server-secret \
     "docker.io/library/postgres:${major}-alpine" >/dev/null
 done
-ready_db() { "$engine" exec "$1" pg_isready -U "$2" >/dev/null 2>&1; }
+# The entrypoint's temporary server accepts Unix sockets before initialization
+# finishes. Only the final server listens on TCP; do not race its restart.
+ready_db() { "$engine" exec "$1" pg_isready -h 127.0.0.1 -U "$2" >/dev/null 2>&1; }
 wait_for 120 ready_db "$source" source_admin
 wait_for 120 ready_db "$target" target_admin
 sqlsource() { "$engine" exec -e PGPASSWORD=server-secret "$source" psql -X -v ON_ERROR_STOP=1 -U source_admin -d "${1:-postgres}" -Atc "$2"; }

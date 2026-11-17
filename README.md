@@ -56,6 +56,8 @@ podman run -d --name pgbackup --cap-drop=ALL \
 
 Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа того же major и отдельный пустой сервер того же major. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
 
+Smoke fixtures ждут TCP-listener финального сервера: временный Unix-socket сервер официального entrypoint ещё не означает завершение инициализации.
+
 ```sh
 version=$(podman run --rm --pull=always -e GOTOOLCHAIN=local \
   docker.io/library/golang:alpine3.24 go list -m -f '{{.Version}}' github.com/aptible/supercronic@latest)
