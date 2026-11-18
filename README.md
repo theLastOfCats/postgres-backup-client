@@ -38,6 +38,7 @@ podman run -d --name pgbackup --cap-drop=ALL \
 | `BACKUP_KEEP_WEEKS`, `BACKUP_KEEP_MONTHS` | `4`, `6`; прежние age thresholds: weeks×7+1 и months×31+1 дней |
 | `SCHEDULE`, `TZ` | `@daily`, timezone наследуется environment/tzdata |
 | `VALIDATE_ON_START`, `BACKUP_ON_START` | `TRUE`, `FALSE` |
+| `BACKUP_WAIT_TIMEOUT` | `60` секунд на готовность PostgreSQL перед каждым дампом; `0` отключает ожидание |
 | `WEBHOOK_URL`, `WEBHOOK_ERROR_URL` | Общий success/error endpoint и отдельный error endpoint |
 | `WEBHOOK_PRE_BACKUP_URL`, `WEBHOOK_POST_BACKUP_URL` | Отдельные pre/post endpoints |
 | `WEBHOOK_EXTRA_ARGS` | Дополнительные curl arguments; по умолчанию пусто |
@@ -49,6 +50,8 @@ podman run -d --name pgbackup --cap-drop=ALL \
 Поддержаны ровно пять cron-полей либо `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@hourly`; `@midnight` → `@daily`. `@every`, шестипольные seconds-first/year выражения, control characters и shell syntax отвергаются **до первого dump**. Это намеренное изменение по сравнению с go-cron, не полная совместимость с robfig extensions.
 
 `BACKUP_ON_START=TRUE` выполняет `/backup.sh` синхронно до scheduler. Ошибка сохраняется в health, но последующие scheduled attempts продолжаются. Пропущенные во время startup точки не догоняются. Scheduled job не перекрывает сама себя. SIGTERM/SIGINT во время startup дожидается backup и не запускает scheduler; Supercronic также дожидается активной job при завершении. Задайте достаточный container stop timeout.
+
+После pre-backup hooks каждый `/backup.sh` ждёт, пока PostgreSQL примет соединение на настроенном endpoint (`pg_isready`). По истечении `BACKUP_WAIT_TIMEOUT` запуск завершается ошибкой, вызываются error hooks, health становится unhealthy. Дамп и ротация не начинаются. Это проверка готовности сервера, а не пароля или прав на чтение; ошибки доступа по-прежнему выдаёт сам dump, без повторных попыток. Если внешний `/hooks/wait-for-database` только ждёт готовности, удалите его bind mount при переходе на этот образ.
 
 `/backup.sh` — единственная команда ручного/startup/cron backup. Она атомарно пишет exit code в приватный `/tmp/pgbackup-state/last-exit`. `/healthcheck.sh` успешен только для корректного результата `0`; до первого backup init записывает `0`. **Это последний завершенный результат, не freshness-мониторинг.** HTTP health endpoint/port удалён. Поврежденный/недоступный state — ошибка, а не healthy.
 

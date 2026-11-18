@@ -61,6 +61,7 @@ ENV POSTGRES_DB="**None**" \
     SCHEDULE="@daily" \
     VALIDATE_ON_START="TRUE" \
     BACKUP_ON_START="FALSE" \
+    BACKUP_WAIT_TIMEOUT=60 \
     BACKUP_DIR="/backups" \
     BACKUP_SUFFIX=".sql.gz" \
     BACKUP_LATEST_TYPE="symlink" \

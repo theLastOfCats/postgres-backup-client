@@ -90,8 +90,31 @@ restore_format() {
   done
   assert_data
 }
-note 'Backing up and restoring both databases in all formats'
-backup plain
+note 'Waiting for an offline source before producing a restorable backup'
+"$engine" stop -t 30 "$source" >/dev/null
+delayed="$prefix-delayed"; containers+=("$delayed")
+"$engine" run -d --name "$delayed" --network "$network" -v "$volume:/work" \
+  "${base[@]}" -e BACKUP_DIR=/work/plain -e BACKUP_WAIT_TIMEOUT=120 "$image" /backup.sh >/dev/null
+waiting_for_source() {
+  "$engine" logs "$delayed" 2>&1 | grep -F 'Waiting for PostgreSQL to accept connections' >/dev/null
+}
+wait_for 30 waiting_for_source
+runclient "$image" test ! -e /work/plain/last
+"$engine" start "$source" >/dev/null
+[[ $("$engine" wait "$delayed") == 0 ]] || { "$engine" logs "$delayed"; fail 'backup did not recover when PostgreSQL started'; }
+
+note 'Checking readiness timeout leaves existing backups intact'
+runclient "${base[@]}" -e POSTGRES_HOST=127.0.0.1 -e POSTGRES_PORT=1 \
+  -e BACKUP_DIR=/work/plain -e BACKUP_WAIT_TIMEOUT=2 -e BACKUP_KEEP_DAYS=0 "$image" bash -o pipefail -ec '
+    touch -d "2 days ago" /work/plain/daily/alpha-expired.sql.gz
+    inventory() { find /work/plain -mindepth 2 -printf "%p %y %i %s %T@ %l\n" | sort; }
+    before=$(inventory)
+    if /backup.sh; then echo "Backup accepted an offline PostgreSQL endpoint" >&2; exit 1; fi
+    test "$(cat /tmp/pgbackup-state/last-exit)" -gt 0
+    if /healthcheck.sh; then echo "Healthcheck accepted readiness failure" >&2; exit 1; fi
+    test "$(inventory)" = "$before"
+  '
+note 'Restoring both databases in all formats'
 restore_format plain plain
 backup custom -e POSTGRES_EXTRA_OPTS=-Fc -e BACKUP_SUFFIX=.dump
 restore_format custom custom

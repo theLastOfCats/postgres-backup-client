@@ -15,10 +15,44 @@ on_error() {
 }
 trap on_error ERR
 
+wait_for_database() {
+  local database="" seconds=$BACKUP_WAIT_TIMEOUT
+  if [[ ! $seconds =~ ^(0|[1-9][0-9]*)$ ]]; then
+    echo 'BACKUP_WAIT_TIMEOUT must be a non-negative integer in seconds.' >&2
+    return 1
+  fi
+  if [[ $seconds == 0 ]]; then
+    return 0
+  fi
+  if [[ $POSTGRES_DBS =~ [^[:space:]]+ ]]; then
+    database=${BASH_REMATCH[0]}
+  fi
+  # Limit the whole loop, including DNS and sleep, not just each probe.
+  if timeout --kill-after=1s "${seconds}s" bash -c '
+    until pg_isready --quiet --timeout=2 --dbname="$1"; do
+      if [[ $? == 3 ]]; then exit 3; fi
+      if [[ -z $waiting ]]; then
+        echo "Waiting for PostgreSQL to accept connections..." >&2
+        waiting=1
+      fi
+      sleep 1
+    done
+  ' _ "$database"; then
+    return 0
+  else
+    case $? in
+      124|137) echo "PostgreSQL did not become ready within ${seconds}s; backup aborted before dump creation." >&2 ;;
+      *) echo 'PostgreSQL readiness probe could not run; backup aborted before dump creation.' >&2 ;;
+    esac
+    return 1
+  fi
+}
+
 source "$(dirname "$0")/env.sh"
 if [ -d "$HOOKS_DIR" ]; then
   run-parts -a pre-backup --exit-on-error "$HOOKS_DIR"
 fi
+wait_for_database
 mkdir -p "${BACKUP_DIR}/last/" "${BACKUP_DIR}/daily/" "${BACKUP_DIR}/weekly/" "${BACKUP_DIR}/monthly/"
 
 for DB in ${POSTGRES_DBS}; do
