@@ -12,39 +12,36 @@ suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$short_sha"
 report=artifacts/published-digests.txt
 : > "$report"
 
-# Check every artifact before pushing anything. The metadata is generated when
-# the scanner saves the exact image that passed the smoke test.
+# verify pushed each tested image to GHCR under its run-scoped tag and
+# recorded the manifest/config digests. Check every ref against that record
+# before assembling anything, so a missing, stale, or tampered leg cannot
+# be promoted.
+declare -A refs
 for major in 15 16 17 18; do
   for arch in amd64 arm64; do
     dir="artifacts/image-$major-$arch"
-    expected=$(awk -F= '$1 == "archive_sha256" {print $2}' "$dir/metadata.txt")
-    [[ $expected =~ ^[0-9a-f]{64}$ ]]
-    printf '%s  %s\n' "$expected" "$dir/image.tar" | sha256sum --check --status
+    ref=$(awk -F= '$1 == "ref" {print $2}' "$dir/digest.txt")
+    manifest_digest=$(awk -F= '$1 == "manifest_digest" {print $2}' "$dir/digest.txt")
+    config_digest=$(awk -F= '$1 == "config_digest" {print $2}' "$dir/digest.txt")
+    [[ $ref == "$IMAGE:$major-$suffix-$arch" ]]
+    [[ $manifest_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+    [[ $config_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+    actual_manifest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+    [[ $actual_manifest == "$manifest_digest" ]]
+    actual_config=$(docker buildx imagetools inspect "$ref" --raw | jq -r '.config.digest')
+    [[ $actual_config == "$config_digest" ]]
+    refs["$major-$arch"]=$ref
+    printf '%s %s\n' "$ref" "$manifest_digest" | tee -a "$report"
   done
 done
 
-# All architecture-specific tags and immutable multiarch manifests precede
-# promotion, so a failed matrix or incomplete manifest cannot advance a tag.
-for major in 15 16 17 18; do
-  for arch in amd64 arm64; do
-    dir="artifacts/image-$major-$arch"
-    source=$(jq -r '.[0].Id // .[0].ID' "$dir/image-inspect.json")
-    [[ $source =~ ^sha256:[0-9a-f]{64}$ ]]
-    destination="$IMAGE:$major-$suffix-$arch"
-    docker load --input "$dir/image.tar"
-    docker tag "$source" "$destination"
-    docker push "$destination"
-    digest=$(docker buildx imagetools inspect "$destination" --format '{{.Manifest.Digest}}')
-    [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
-    printf '%s %s\n' "$destination" "$digest" | tee -a "$report"
-  done
-done
-
+# All immutable multiarch manifests precede promotion, so a failed matrix or
+# incomplete manifest cannot advance a tag.
 declare -A manifests
 for major in 15 16 17 18; do
   immutable="$IMAGE:$major-$suffix"
   docker buildx imagetools create --tag "$immutable" \
-    "$IMAGE:$major-$suffix-amd64" "$IMAGE:$major-$suffix-arm64"
+    "${refs[$major-amd64]}" "${refs[$major-arm64]}"
   digest=$(docker buildx imagetools inspect "$immutable" --format '{{.Manifest.Digest}}')
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
   docker buildx imagetools inspect "$immutable" --raw |

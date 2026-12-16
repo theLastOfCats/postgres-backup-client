@@ -38,6 +38,9 @@ jobs:
       matrix:
         major: [15, 16, 17, 18]
         arch: [amd64, arm64]
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up QEMU
@@ -74,8 +77,43 @@ jobs:
           set -euo pipefail
           CONTAINER_ENGINE=docker BACKUP_IMAGE="backup-test:$MAJOR-$ARCH" \
             SCAN_OUTPUT_DIR="artifacts/$MAJOR/$ARCH" bash tests/scan.sh
-      # PRs never reach publish, so shipping the ~72 MiB image.tar there only
-      # burns the account-wide artifact quota. Reports stay available.
+      # Non-PR only: PR tokens are read-only on forks and publish never runs
+      # there. The push happens after smoke+scan passed in this leg; the
+      # moving tags still only advance when every leg passed (publish job).
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request'
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Push tested image
+        if: github.event_name != 'pull_request'
+        env:
+          MAJOR: ${{ matrix.major }}
+          ARCH: ${{ matrix.arch }}
+          IMAGE: ghcr.io/thelastofcats/postgres-backup-client
+        run: |
+          set -euo pipefail
+          short_sha=${GITHUB_SHA:0:12}
+          suffix="$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT-$short_sha"
+          destination="$IMAGE:$MAJOR-$suffix-$ARCH"
+          source=$(jq -r '.[0].Id // .[0].ID' "artifacts/$MAJOR/$ARCH/image-inspect.json")
+          [[ $source =~ ^sha256:[0-9a-f]{64}$ ]]
+          docker tag "$source" "$destination"
+          docker push "$destination"
+          manifest_digest=$(docker buildx imagetools inspect "$destination" --format '{{.Manifest.Digest}}')
+          [[ $manifest_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          config_digest=$(docker buildx imagetools inspect "$destination" --raw | jq -r '.config.digest')
+          [[ $config_digest =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ $config_digest == "$source" ]]
+          {
+            printf 'ref=%s\n' "$destination"
+            printf 'manifest_digest=%s\n' "$manifest_digest"
+            printf 'config_digest=%s\n' "$config_digest"
+          } > "artifacts/$MAJOR/$ARCH/digest.txt"
+      # PRs never reach publish, so the tested image is not pushed there
+      # either; reports stay available for review.
       - name: Upload reports
         if: always() && github.event_name == 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -87,16 +125,20 @@ jobs:
             !artifacts/${{ matrix.major }}/${{ matrix.arch }}/compare-image.tar
           if-no-files-found: warn
           retention-days: 7
-      # Non-PR runs hand the exact scanned tar to publish in the same run, so
-      # one day of retention (plus deletion right after publish) is enough.
-      - name: Upload reports and tested image
+      # The tested image is already in GHCR by digest; only reports and
+      # the small digest record travel as artifacts now (no ~72 MiB tar,
+      # so the artifact quota is no longer in play).
+      - name: Upload reports and pushed digest
         if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.major }}-${{ matrix.arch }}
-          path: artifacts/${{ matrix.major }}/${{ matrix.arch }}/
+          path: |
+            artifacts/${{ matrix.major }}/${{ matrix.arch }}/
+            !artifacts/${{ matrix.major }}/${{ matrix.arch }}/image.tar
+            !artifacts/${{ matrix.major }}/${{ matrix.arch }}/compare-image.tar
           if-no-files-found: warn
-          retention-days: 1
+          retention-days: 7
 
   publish:
     if: github.event_name != 'pull_request'
@@ -105,7 +147,6 @@ jobs:
     permissions:
       contents: read
       packages: write
-      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -118,7 +159,7 @@ jobs:
         with:
           pattern: image-*
           path: artifacts
-      - name: Publish verified archives
+      - name: Assemble and promote manifests
         env:
           IMAGE: ghcr.io/thelastofcats/postgres-backup-client
         run: bash .github/scripts/publish.sh
@@ -130,18 +171,3 @@ jobs:
           path: artifacts/published-digests.txt
           if-no-files-found: warn
           retention-days: 90
-      # The tars have served their purpose once the digests are published;
-      # freeing them here keeps storage at one run's worth instead of
-      # whatever the retention window accumulates. On publish failure the
-      # step is skipped and retention-days: 1 bounds the leak to a day.
-      - name: Delete tested image artifacts
-        if: success()
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
-            --jq '.artifacts[] | select(.name | startswith("image-")) | .id' |
-          while read -r id; do
-            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
-          done
