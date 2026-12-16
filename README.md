@@ -75,7 +75,7 @@ Builder — `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, ш
 
 ## Автоматические сборки и отчёты
 
-GitHub Actions запускает две build → smoke → Trivy jobs: клиент 19 × amd64/arm64 (arm64 — нативный arm64-раннер). Smoke включает same-major сценарии и кросс-версиионные проверки клиент 19 → серверы 15–18. PR ничего не публикует. Push в main, ручной запуск и еженедельный понедельничный `23 4 * * 1` UTC публикуют только после успеха обеих ног. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
+GitHub Actions запускает две build → smoke → Trivy jobs: клиент 19 × amd64/arm64 (arm64 — нативный arm64-раннер). Smoke включает same-major сценарии и кросс-версиионные проверки клиент 19 → серверы 15–18. PR не собираются; пайплайн идёт только на push в main, workflow_dispatch и недельный понедельничный `23 4 * * 1` UTC и публикует только после успеха обеих ног. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
 
 Verify-ноги после smoke и Trivy пушат проверенный образ в GHCR под run-scoped тэгом; publish читает манифесты обратно из реестра, сверяет digest'ы и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Immutable multiarch manifest проверяется до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
 
