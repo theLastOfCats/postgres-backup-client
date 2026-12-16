@@ -102,20 +102,11 @@ jobs:
           [[ $source =~ ^sha256:[0-9a-f]{64}$ ]]
           docker tag "$source" "$destination"
           docker push "$destination"
-          manifest_digest=$(docker buildx imagetools inspect "$destination" --format '{{.Manifest.Digest}}')
-          [[ $manifest_digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          config_digest=$(docker buildx imagetools inspect "$destination" --raw | jq -r '.config.digest')
-          [[ $config_digest =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ $config_digest == "$source" ]]
-          {
-            printf 'ref=%s\n' "$destination"
-            printf 'manifest_digest=%s\n' "$manifest_digest"
-            printf 'config_digest=%s\n' "$config_digest"
-          } > "artifacts/$MAJOR/$ARCH/digest.txt"
       # PRs never reach publish, so the tested image is not pushed there
       # either; reports stay available for review.
       - name: Upload reports
         if: always() && github.event_name == 'pull_request'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: report-${{ matrix.major }}-${{ matrix.arch }}
@@ -125,11 +116,12 @@ jobs:
             !artifacts/${{ matrix.major }}/${{ matrix.arch }}/compare-image.tar
           if-no-files-found: warn
           retention-days: 7
-      # The tested image is already in GHCR by digest; only reports and
-      # the small digest record travel as artifacts now (no ~72 MiB tar,
-      # so the artifact quota is no longer in play).
-      - name: Upload reports and pushed digest
+      # Reports are best-effort only: publish derives everything from the
+      # registry refs, so a full account artifact quota (other repos share
+      # it) must not fail the leg.
+      - name: Upload reports
         if: always() && github.event_name != 'pull_request'
+        continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.major }}-${{ matrix.arch }}
@@ -155,10 +147,6 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: image-*
-          path: artifacts
       - name: Assemble and promote manifests
         env:
           IMAGE: ghcr.io/thelastofcats/postgres-backup-client
