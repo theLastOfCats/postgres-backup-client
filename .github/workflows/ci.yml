@@ -38,11 +38,14 @@ jobs:
     runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
-      # Single newest client: pg_dump N dumps all servers <= N, so side
-      # majors only re-test the same client against its own server.
-      # Cross-version coverage lives in tests/smoke.sh instead.
+      # Per-major clients: a newer pg_dump can dump an older server, but
+      # restoring that dump back into the same older server fails on
+      # forward-only GUCs (e.g. transaction_timeout from PG17+ in a PG15
+      # restore) — matched majors are the restore guarantee. Economy comes
+      # from the weekly cron and native arm64 runners, not from dropping
+      # majors.
       matrix:
-        major: [19]
+        major: [15, 16, 17, 18, 19]
         arch: [amd64, arm64]
     permissions:
       contents: read

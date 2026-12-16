@@ -278,33 +278,4 @@ runclient "$image" test ! -e /work/control/overlap
 "$engine" stop -t 110 "$drain" >/dev/null
 runclient "$image" bash -ec 'test ! -e /work/control/active; test ! -e /work/control/overlap; test "$(grep -c "^start$" /work/control/jobs)" = 2; test "$(grep -c "^finished$" /work/control/jobs)" = 2; test -f /work/signal-drain/last/alpha-latest.sql.gz'
 restore_signal signal-drain
-note 'Checking newest client against older server majors'
-# pg_dump of a newer major dumps older servers; cover that direction
-# explicitly instead of building one client image per major.
-for smajor in 15 16 17 18 19; do
-  [ "$smajor" = "$major" ] && continue
-  xsrc="$prefix-xsrc-$smajor"; xtgt="$prefix-xtgt-$smajor"
-  containers+=("$xsrc" "$xtgt")
-  "$engine" run -d --name "$xsrc" --network "$network" --network-alias "xsrc$smajor" \
-    -e POSTGRES_USER=source_admin -e POSTGRES_PASSWORD=server-secret \
-    "docker.io/library/postgres:${smajor}-alpine" >/dev/null
-  "$engine" run -d --name "$xtgt" --network "$network" --network-alias "xtgt$smajor" \
-    -e POSTGRES_USER=target_admin -e POSTGRES_PASSWORD=server-secret \
-    "docker.io/library/postgres:${smajor}-alpine" >/dev/null
-  wait_for 120 ready_db "$xsrc" source_admin
-  wait_for 120 ready_db "$xtgt" target_admin
-  "$engine" exec -e PGPASSWORD=server-secret "$xsrc" psql -X -v ON_ERROR_STOP=1 -U source_admin -d postgres -Atc \
-    "CREATE DATABASE alpha" >/dev/null
-  "$engine" exec -e PGPASSWORD=server-secret "$xsrc" psql -X -v ON_ERROR_STOP=1 -U source_admin -d alpha -Atc \
-    "CREATE TABLE public.backup_probe(id integer primary key, payload text); INSERT INTO public.backup_probe VALUES (1, 'client-only-ok')" >/dev/null
-  "$engine" exec -e PGPASSWORD=server-secret "$xtgt" psql -X -v ON_ERROR_STOP=1 -U target_admin -d postgres -Atc \
-    "CREATE DATABASE alpha" >/dev/null
-  runclient "$image" mkdir -p "/work/cross-$smajor-$major"
-  runclient -e POSTGRES_HOST="xsrc$smajor" -e POSTGRES_USER=source_admin -e POSTGRES_PASSWORD=server-secret \
-    -e POSTGRES_DB=alpha -e BACKUP_DIR="/work/cross-$smajor-$major" "$image" /backup.sh
-  runclient -e PGPASSWORD=server-secret "$image" bash -o pipefail -c \
-    "gzip -dc /work/cross-$smajor-$major/last/alpha-latest.sql.gz | psql -X -v ON_ERROR_STOP=1 -h xtgt$smajor -U target_admin -d alpha"
-  xpayload=$("$engine" exec -e PGPASSWORD=server-secret "$xtgt" psql -X -v ON_ERROR_STOP=1 -U target_admin -d alpha -Atc 'SELECT payload FROM public.backup_probe WHERE id=1')
-  [[ $xpayload == client-only-ok ]] || fail "cross-version restore mismatch (server $smajor, client $major)"
-done
 echo "Smoke passed for PostgreSQL $major"

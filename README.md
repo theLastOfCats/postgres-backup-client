@@ -4,7 +4,7 @@
 
 ## Образы и запуск
 
-Образ: `ghcr.io/thelastofcats/postgres-backup-client:19`, `linux/amd64` и `linux/arm64`. Тег — major клиента: всегда новейший поддерживаемый. `pg_dump` новейшего major дампит серверы всех версий не выше себя, поэтому клиент один на серверы 15–19 (кросс-версиионные пары проверяются в smoke). Тега `latest` нет. Репозиторий private; не предполагайте анонимный доступ к GHCR. Для private package нужен `podman login ghcr.io` с разрешением `read:packages`.
+Семейство: `ghcr.io/thelastofcats/postgres-backup-client:{15,16,17,18,19}`, `linux/amd64` и `linux/arm64`. Тег — major клиента, **не** версия сервера, выбираемая автоматически. Используйте тот же major, что у source и restore target: дамп новым клиентом в старый сервер не восстанавливается обратно из-за forward-only GUC (например, `transaction_timeout`). Тега `latest` нет. Репозиторий private; не предполагайте анонимный доступ к GHCR. Для private package нужен `podman login ghcr.io` с разрешением `read:packages`.
 
 ```sh
 mkdir -p backups
@@ -57,25 +57,26 @@ podman run -d --name pgbackup --cap-drop=ALL \
 
 ## Восстановление и проверка
 
-Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа новейшего major и отдельный пустой сервер целевой версии. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
+Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа того же major и отдельный пустой сервер того же major. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
 
 Smoke fixtures ждут TCP-listener финального сервера: временный Unix-socket сервер официального entrypoint ещё не означает завершение инициализации.
 
 ```sh
 version=$(podman run --rm --pull=always -e GOTOOLCHAIN=local \
   docker.io/library/golang:alpine3.24 go list -m -f '{{.Version}}' github.com/aptible/supercronic@latest)
-major=19
-podman build --pull=always --no-cache --build-arg PG_MAJOR="$major" \
-  --build-arg SUPERCRONIC_VERSION="$version" -t "localhost/postgres-backup-client:$major" .
-CONTAINER_ENGINE=podman BACKUP_IMAGE="localhost/postgres-backup-client:$major" \
-  TEST_PG_MAJOR="$major" bash tests/smoke.sh
+for major in 15 16 17 18 19; do
+  podman build --pull=always --no-cache --build-arg PG_MAJOR="$major" \
+    --build-arg SUPERCRONIC_VERSION="$version" -t "localhost/postgres-backup-client:$major" .
+  CONTAINER_ENGINE=podman BACKUP_IMAGE="localhost/postgres-backup-client:$major" \
+    TEST_PG_MAJOR="$major" bash tests/smoke.sh
+done
 ```
 
 Builder — `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, штатная checksum verification. Runtime — `debian:trixie-slim`, подписанный официальный PGDG с проверенным fingerprint. Только один client major, UID/GID999, без Go/toolchain/server/HTTP listener. Fresh builds получают обновления patch-пакетов; смена Debian/Alpine ветки требует осознанной миграции. Floating build inputs не обещают bit-for-bit reproduction по git SHA; resolved Supercronic version и Go buildinfo включены в image под `/usr/share/postgres-backup-client/`. MIT/license notices зависимостей сохранены там же.
 
 ## Автоматические сборки и отчёты
 
-GitHub Actions запускает две build → smoke → Trivy jobs: клиент 19 × amd64/arm64 (arm64 — нативный arm64-раннер). Smoke включает same-major сценарии и кросс-версиионные проверки клиент 19 → серверы 15–18. PR не собираются; пайплайн идёт только на push в main, workflow_dispatch и недельный понедельничный `23 4 * * 1` UTC и публикует только после успеха обеих ног. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
+GitHub Actions запускает десять build → same-major restore smoke → Trivy jobs: 15–19 × amd64/arm64 (arm64 — нативный arm64-раннер). PR не собираются; пайплайн идёт только на push в main, workflow_dispatch и недельный понедельничный `23 4 * * 1` UTC и публикует только после успеха всей матрицы. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
 
 Verify-ноги после smoke и Trivy пушат проверенный образ в GHCR под run-scoped тэгом; publish читает манифесты обратно из реестра, сверяет digest'ы и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Immutable multiarch manifest проверяется до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
 
