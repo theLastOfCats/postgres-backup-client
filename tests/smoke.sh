@@ -28,8 +28,15 @@ note() { echo "==> $*"; }
 wait_for() {
   local seconds=$1; shift
   local end=$((SECONDS + seconds))
+  local start=$SECONDS
+  local last_beat=$start
   until "$@"; do
     (( SECONDS < end )) || fail "Timed out waiting for: $*"
+    # Heartbeat so long boundary waits do not look like a hang in CI logs.
+    if (( SECONDS - last_beat >= 20 )); then
+      last_beat=$SECONDS
+      echo "  still waiting for: $* ($((SECONDS - start))s elapsed)"
+    fi
     sleep 2
   done
 }
@@ -228,14 +235,17 @@ wait_for 30 health_ready
 "$engine" stop -t 10 "$health" >/dev/null
 note 'Testing startup non-overlap and graceful shutdown'
 # Inject a hook into a private copy of the image hooks. It records overlap and blocks
-# long enough to span a minute boundary; no scheduler-specific test mode is used.
+# until just past the next minute boundary (min 20s so the harness can SIGTERM it
+# while blocked, even under QEMU); no scheduler-specific test mode is used.
 runclient --user 0 "$image" bash -c 'cat > /work/hooks/10-slow <<'"'"'HOOK'"'"'
 #!/bin/sh
 [ "$1" = pre-backup ] || exit 0
 if ! mkdir /work/control/active 2>/dev/null; then touch /work/control/overlap; exit 1; fi
 trap '"'"'rmdir /work/control/active'"'"' EXIT
 printf "start\n" >> /work/control/jobs
-sleep 75
+until_boundary=$((64 - $(date +%s) % 60))
+if [ "$until_boundary" -lt 20 ]; then until_boundary=20; fi
+sleep "$until_boundary"
 printf "finished\n" >> /work/control/jobs
 HOOK
 chmod 755 /work/hooks/10-slow'
