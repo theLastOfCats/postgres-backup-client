@@ -1,14 +1,14 @@
 # PostgreSQL backup client
 
-Самостоятельный MIT-проект: client-only PostgreSQL backup-контейнер с Supercronic, расписанием, ротацией и webhooks. Сервер PostgreSQL в runtime не устанавливается. Production-сервисы и существующие копии не изменяются.
+Standalone MIT project: a client-only PostgreSQL backup container with Supercronic, scheduling, retention, and webhooks. No PostgreSQL server is installed at runtime. Production services and existing backups are not modified.
 
-## Образы и запуск
+## Images and usage
 
-Семейство: `ghcr.io/thelastofcats/postgres-backup-client:{15,16,17,18,19}`, `linux/amd64` и `linux/arm64`. Тег — major клиента, **не** версия сервера, выбираемая автоматически. Используйте тот же major, что у source и restore target: дамп новым клиентом в старый сервер не восстанавливается обратно из-за forward-only GUC (например, `transaction_timeout`). Тега `latest` нет. Репозиторий private; не предполагайте анонимный доступ к GHCR. Для private package нужен `podman login ghcr.io` с разрешением `read:packages`.
+Family: `ghcr.io/thelastofcats/postgres-backup-client:{15,16,17,18,19}`, `linux/amd64` and `linux/arm64`. The tag is the client major, **not** a server version selected automatically. Use the same major as the source and restore target: a dump made by a newer client cannot be restored back into an older server because of forward-only GUCs (for example `transaction_timeout`). There is no `latest` tag. The repository and GHCR package are public; no registry login is required to pull images.
 
 ```sh
 mkdir -p backups
-# Выдайте UID/GID 999:999 права записи подходящим для своей системы способом.
+# Grant UID/GID 999:999 write access in a way that suits your system.
 podman run -d --name pgbackup --cap-drop=ALL \
   -v "$PWD/backups:/backups" \
   -e POSTGRES_HOST=database -e POSTGRES_DB=app \
@@ -18,48 +18,48 @@ podman run -d --name pgbackup --cap-drop=ALL \
   ghcr.io/thelastofcats/postgres-backup-client:19
 ```
 
-Пример требует общей сети с `database` и доступного UID999 secret. На SELinux-хостах задайте соответствующую метку mount. Bind mount должен быть POSIX filesystem с hardlinks/symlinks и правами записи/поиска; контейнер не делает chown пользовательских файлов. Поддерживается произвольный numeric UID/GID при заранее подходящих правах на backups/secrets. Не запускайте несколько контейнеров/ручных дампов одновременно в одном backup directory.
+The example requires a shared network with `database` and an accessible UID 999 secret. On SELinux hosts, set the appropriate mount label. The bind mount must be a POSIX filesystem with hardlink/symlink support and write/search permissions; the container does not chown user files. Arbitrary numeric UIDs/GIDs are supported when `backups`/secrets permissions are already suitable. Do not run multiple containers or manual dumps concurrently in the same backup directory.
 
-## Переменные
+## Variables
 
-Сохранены defaults и precedence upstream:
+Upstream defaults and precedence are preserved:
 
-| Переменная | Значение/поведение |
+| Variable | Value/behavior |
 |---|---|
-| `POSTGRES_DB`, `POSTGRES_DB_FILE` | Обязательные базы: comma/space список либо файл; файл приоритетнее |
-| `POSTGRES_HOST`, `POSTGRES_HOST_FILE`, `POSTGRES_PORT`, `POSTGRES_PORT_FILE` | Host обязателен, port `5432`; файлы приоритетнее переменных и legacy linked-container address |
-| `POSTGRES_USER`, `POSTGRES_USER_FILE` | Пользователь обязателен; файл приоритетнее |
-| `POSTGRES_PASSWORD`, `POSTGRES_PASSWORD_FILE`, `POSTGRES_PASSFILE_STORE` | Password file приоритетнее passfile, затем прямая переменная, как upstream; passfile должен удовлетворять libpq permissions |
-| `POSTGRES_EXTRA_OPTS` | `-Z1`; поддержаны `-Fc`, `-Fd` и client flags (разделение по whitespace, не shell eval); при `POSTGRES_CLUSTER=TRUE` значение по умолчанию несовместимо — `pg_dumpall` не знает `-Z`, задайте пустую строку |
-| `POSTGRES_CLUSTER` | `FALSE`; `TRUE` вызывает `pg_dumpall` и gzip, используйте совместимые extra opts |
-| `BACKUP_DIR`, `BACKUP_SUFFIX` | `/backups`, `.sql.gz`; suffix не определяет фактический формат |
-| `BACKUP_LATEST_TYPE` | `symlink`, `hardlink`, `none`; directory hardlink mode создаёт дерево hardlinked files |
+| `POSTGRES_DB`, `POSTGRES_DB_FILE` | Required databases: comma/space-separated list or file; the file takes precedence |
+| `POSTGRES_HOST`, `POSTGRES_HOST_FILE`, `POSTGRES_PORT`, `POSTGRES_PORT_FILE` | Host is required, port `5432`; files take precedence over variables and the legacy linked-container address |
+| `POSTGRES_USER`, `POSTGRES_USER_FILE` | User is required; the file takes precedence |
+| `POSTGRES_PASSWORD`, `POSTGRES_PASSWORD_FILE`, `POSTGRES_PASSFILE_STORE` | Password file takes precedence over passfile, then the direct variable, as upstream; passfile must satisfy libpq permissions |
+| `POSTGRES_EXTRA_OPTS` | `-Z1`; `-Fc`, `-Fd`, and client flags are supported (whitespace-separated, not shell-evaluated); with `POSTGRES_CLUSTER=TRUE` the default value is incompatible — `pg_dumpall` does not know `-Z`, set it to an empty string |
+| `POSTGRES_CLUSTER` | `FALSE`; `TRUE` runs `pg_dumpall` and gzip, use compatible extra opts |
+| `BACKUP_DIR`, `BACKUP_SUFFIX` | `/backups`, `.sql.gz`; the suffix does not determine the actual format |
+| `BACKUP_LATEST_TYPE` | `symlink`, `hardlink`, `none`; directory hardlink mode creates a tree of hardlinked files |
 | `BACKUP_KEEP_MINS`, `BACKUP_KEEP_DAYS` | `1440`, `7` |
-| `BACKUP_KEEP_WEEKS`, `BACKUP_KEEP_MONTHS` | `4`, `6`; прежние age thresholds: weeks×7+1 и months×31+1 дней |
-| `SCHEDULE`, `TZ` | `@daily`, timezone наследуется environment/tzdata |
+| `BACKUP_KEEP_WEEKS`, `BACKUP_KEEP_MONTHS` | `4`, `6`; legacy age thresholds: weeks×7+1 and months×31+1 days |
+| `SCHEDULE`, `TZ` | `@daily`, timezone inherited from environment/tzdata |
 | `VALIDATE_ON_START`, `BACKUP_ON_START` | `TRUE`, `FALSE` |
-| `BACKUP_WAIT_TIMEOUT` | `60` секунд на готовность PostgreSQL перед каждым дампом; `0` отключает ожидание |
-| `WEBHOOK_URL`, `WEBHOOK_ERROR_URL` | Общий success/error endpoint и отдельный error endpoint |
-| `WEBHOOK_PRE_BACKUP_URL`, `WEBHOOK_POST_BACKUP_URL` | Отдельные pre/post endpoints |
-| `WEBHOOK_EXTRA_ARGS` | Дополнительные curl arguments; по умолчанию пусто |
+| `BACKUP_WAIT_TIMEOUT` | `60` seconds to wait for PostgreSQL readiness before each dump; `0` disables waiting |
+| `WEBHOOK_URL`, `WEBHOOK_ERROR_URL` | Shared success/error endpoint and a separate error endpoint |
+| `WEBHOOK_PRE_BACKUP_URL`, `WEBHOOK_POST_BACKUP_URL` | Separate pre/post endpoints |
+| `WEBHOOK_EXTRA_ARGS` | Extra curl arguments; empty by default |
 
-Неуказанные connection/file/webhook значения — `**None**`. Secrets читаются заново каждым `/backup.sh`. Дампы сохраняют `last/daily/weekly/monthly`, hardlinks и latest pointers; ротация каждой базы происходит только после её успешного dump. Hooks `/hooks` выполняются через Debian `run-parts`: pre по возрастанию, post в обратном порядке, error при ошибке. Имена hook-файлов должны соответствовать `run-parts`.
+Unset connection/file/webhook values are `**None**`. Secrets are re-read by every `/backup.sh`. Dumps maintain `last/daily/weekly/monthly`, hardlinks, and latest pointers; each database is rotated only after its dump succeeds. `/hooks` hooks run through Debian `run-parts`: pre hooks in ascending order, post hooks in reverse order, error hooks on failure. Hook file names must be valid for `run-parts`.
 
-## Расписание и health
+## Schedule and health
 
-Поддержаны ровно пять cron-полей либо `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@hourly`; `@midnight` → `@daily`. `@every`, шестипольные seconds-first/year выражения, control characters и shell syntax отвергаются **до первого dump**. Это намеренное изменение по сравнению с go-cron, не полная совместимость с robfig extensions.
+Exactly five cron fields or `@yearly`, `@annually`, `@monthly`, `@weekly`, `@daily`, `@hourly` are supported; `@midnight` maps to `@daily`. `@every`, six-field seconds-first/year expressions, control characters, and shell syntax are rejected **before the first dump**. This is a deliberate change from go-cron, not full compatibility with robfig extensions.
 
-`BACKUP_ON_START=TRUE` выполняет `/backup.sh` синхронно до scheduler. Ошибка сохраняется в health, но последующие scheduled attempts продолжаются. Пропущенные во время startup точки не догоняются. Scheduled job не перекрывает сама себя. SIGTERM/SIGINT во время startup дожидается backup и не запускает scheduler; Supercronic также дожидается активной job при завершении. Задайте достаточный container stop timeout.
+`BACKUP_ON_START=TRUE` runs `/backup.sh` synchronously before the scheduler. A failure is recorded in health, but subsequent scheduled attempts continue. Startup runs do not catch up missed schedule points. A scheduled job does not overlap itself. SIGTERM/SIGINT during startup waits for the backup and does not start the scheduler; Supercronic also waits for an active job on shutdown. Set a sufficient container stop timeout.
 
-После pre-backup hooks каждый `/backup.sh` ждёт, пока PostgreSQL примет соединение на настроенном endpoint (`pg_isready`). По истечении `BACKUP_WAIT_TIMEOUT` запуск завершается ошибкой, вызываются error hooks, health становится unhealthy. Дамп и ротация не начинаются. Это проверка готовности сервера, а не пароля или прав на чтение; ошибки доступа по-прежнему выдаёт сам dump, без повторных попыток. Если внешний `/hooks/wait-for-database` только ждёт готовности, удалите его bind mount при переходе на этот образ.
+After pre-backup hooks, every `/backup.sh` waits until PostgreSQL accepts a connection on the configured endpoint (`pg_isready`). When `BACKUP_WAIT_TIMEOUT` expires, the run fails, error hooks run, and health becomes unhealthy. The dump and rotation do not start. This checks server readiness, not credentials or read permissions; access errors are still reported by the dump itself, without retries. If an external `/hooks/wait-for-database` only waits for readiness, remove its bind mount when moving to this image.
 
-`/backup.sh` — единственная команда ручного/startup/cron backup. Она атомарно пишет exit code в приватный `/tmp/pgbackup-state/last-exit`. `/healthcheck.sh` успешен только для корректного результата `0`; до первого backup init записывает `0`. **Это последний завершенный результат, не freshness-мониторинг.** HTTP health endpoint/port удалён. Поврежденный/недоступный state — ошибка, а не healthy.
+`/backup.sh` is the only manual/startup/cron backup command. It atomically writes the exit code to the private `/tmp/pgbackup-state/last-exit`. `/healthcheck.sh` succeeds only for an exact `0` result; before the first backup, init writes `0`. **This is the last completed result, not freshness monitoring.** The HTTP health endpoint/port was removed. A corrupt/unavailable state is an error, not healthy.
 
-## Восстановление и проверка
+## Restore and verification
 
-Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа того же major и отдельный пустой сервер того же major. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
+Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. For restore, use the image client of the same major and a separate empty server of the same major. A cluster dump requires checking roles and bootstrap admin conflicts. Extensions, locales, and production data require a separate trial restore before migration.
 
-Smoke fixtures ждут TCP-listener финального сервера: временный Unix-socket сервер официального entrypoint ещё не означает завершение инициализации.
+Smoke fixtures wait for the final server's TCP listener: the temporary Unix-socket server from the official entrypoint does not yet mean initialization is complete.
 
 ```sh
 version=$(podman run --rm --pull=always -e GOTOOLCHAIN=local \
@@ -72,17 +72,17 @@ for major in 15 16 17 18 19; do
 done
 ```
 
-Builder — `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, штатная checksum verification. Runtime — `debian:trixie-slim`, подписанный официальный PGDG с проверенным fingerprint. Только один client major, UID/GID999, без Go/toolchain/server/HTTP listener. Fresh builds получают обновления patch-пакетов; смена Debian/Alpine ветки требует осознанной миграции. Floating build inputs не обещают bit-for-bit reproduction по git SHA; resolved Supercronic version и Go buildinfo включены в image под `/usr/share/postgres-backup-client/`. MIT/license notices зависимостей сохранены там же.
+Build stage: `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, standard checksum verification. Runtime: `debian:trixie-slim`, signed official PGDG with a verified fingerprint. Only one client major, UID/GID 999, no Go/toolchain/server/HTTP listener. Fresh builds receive patch-package updates; changing the Debian/Alpine branch requires a deliberate migration. Floating build inputs do not promise bit-for-bit reproducibility by git SHA; the resolved Supercronic version and Go buildinfo are included in the image under `/usr/share/postgres-backup-client/`. MIT/dependency license notices are preserved there as well.
 
-## Автоматические сборки и отчёты
+## Automated builds and reports
 
-GitHub Actions запускает десять build → same-major restore smoke → Trivy jobs: 15–19 × amd64/arm64 (arm64 — нативный arm64-раннер). PR не собираются; пайплайн идёт только на push в main, workflow_dispatch и недельный понедельничный `23 4 * * 1` UTC и публикует только после успеха всей матрицы. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
+GitHub Actions runs ten build → same-major restore smoke → Trivy jobs: 15–19 × amd64/arm64 (arm64 on native arm64 runners). PRs are not built; the pipeline runs only on pushes to main, `workflow_dispatch`, and the weekly Monday `23 4 * * 1` UTC schedule, and publishes only after the entire matrix succeeds. The stable Supercronic version is resolved once per workflow; all builds use the same exact version, a fresh pull, and no-cache. Official Actions are pinned by commit SHA; Dependabot updates only github-actions weekly.
 
-Verify-ноги после smoke и Trivy пушат проверенный образ в GHCR под run-scoped тэгом; publish читает манифесты обратно из реестра, сверяет digest'ы и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Immutable multiarch manifest проверяется до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
+After smoke and Trivy, verify legs push the tested image to GHCR under a run-scoped tag; publish reads manifests back from the registry, verifies digests, and does not rebuild images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, and interim architecture tags have the `-amd64`/`-arm64` suffix. The immutable multiarch manifest is verified before moving tags are promoted. Runs on the same branch are serialized. On dependency/build/smoke/scan failure, moving tags are not advanced.
 
-Actions artifacts содержат отчёты verify (`smoke.log`, полный `report.json`, `gate.json`, image inspect, Trivy/DB identity, `metadata.txt` с resolved Supercronic, Go buildinfo и pg_dump version) без `image.tar`: проверенный образ уже в GHCR по digest. Загрузка отчётов best-effort и не может сорвать публикацию. Artifact `published-digests` содержит фактические registry digests architecture images и multiarch manifests. Отчёты хранятся 7 дней, digest reports — 90 дней; immutable registry tags остаются ссылками на опубликованный результат.
+Actions artifacts contain verify reports (`smoke.log`, full `report.json`, `gate.json`, image inspect, Trivy/DB identity, `metadata.txt` with resolved Supercronic, Go buildinfo, and pg_dump version) without `image.tar`: the tested image is already in GHCR by digest. Report upload is best-effort and cannot break publication. The `published-digests` artifact contains the actual registry digests of architecture images and multiarch manifests. Reports are kept for 7 days, digest reports for 90 days; immutable registry tags remain references to the published result.
 
-Полный Trivy report включает OS и library/Go findings всех severity, включая unfixed. Publication gate запрещает только HIGH/CRITICAL с доступным исправлением: `--ignore-unfixed --exit-code 1`. Ignore/VEX-файлов нет. Успех gate **не означает ноль CVE** и не заменяет анализ применимости. Например, локальная проверка первоначального runtime обнаружила 416 findings (109 HIGH без исправления), а в сравниваемом upstream 18 — 1114 (194 исправляемых HIGH/CRITICAL); числа зависят от image digest и версии vulnerability DB, не являются классификацией отчёта Arcane.
+The full Trivy report includes OS and library/Go findings of all severities, including unfixed. The publication gate blocks only HIGH/CRITICAL with an available fix: `--ignore-unfixed --exit-code 1`. There are no ignore/VEX files. Gate success **does not mean zero CVEs** and does not replace applicability analysis. For example, local verification of the initial runtime found 416 findings (109 unfixed HIGH), compared with 1114 (194 fixable HIGH/CRITICAL) in the compared upstream 18; numbers depend on the image digest and vulnerability DB version and are not a classification of the Arcane report.
 
 ```sh
 CONTAINER_ENGINE=podman BACKUP_IMAGE=localhost/postgres-backup-client:19 \
@@ -90,10 +90,10 @@ CONTAINER_ENGINE=podman BACKUP_IMAGE=localhost/postgres-backup-client:19 \
   SCAN_OUTPUT_DIR=artifacts/scans/19 bash tests/scan.sh
 ```
 
-`COMPARE_IMAGE` необязателен. Script сохраняет точные Docker archives, разрешает официальный Trivy image в один digest и использует одну downloaded DB для обоих images, полных reports и gate. `comparison.txt` сопоставляет severity, fixed/unfixed и пакеты. Полные отчёты остаются и при отказе gate; gate применяется только к новому image.
+`COMPARE_IMAGE` is optional. The script saves exact Docker archives, resolves the official Trivy image to a single digest, and uses one downloaded DB for both images, full reports, and the gate. `comparison.txt` compares severity, fixed/unfixed, and packages. Full reports are retained even when the gate fails; the gate applies only to the new image.
 
-## Благодарности
+## Acknowledgments
 
-Проект вдохновлён [postgres-backup-local](https://github.com/prodrigestivill/docker-postgres-backup-local). Скрипты резервного копирования и ротации адаптированы из этого проекта и распространяются с сохранением исходных MIT-уведомлений
+The project is inspired by [postgres-backup-local](https://github.com/prodrigestivill/docker-postgres-backup-local). The backup and rotation scripts are adapted from that project and distributed with the original MIT notices preserved.
 
-Адаптированная ревизия: `d00896ab15f6da29e0449390315a36c3bbda5082`. Исходное copyright/permission notice сохранено в [LICENSE](LICENSE).
+Adapted revision: `d00896ab15f6da29e0449390315a36c3bbda5082`. The original copyright/permission notice is preserved in [LICENSE](LICENSE).
