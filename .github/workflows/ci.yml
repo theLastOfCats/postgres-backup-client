@@ -118,7 +118,15 @@ jobs:
           source=$(jq -r '.[0].Id // .[0].ID' "artifacts/$MAJOR/$ARCH/image-inspect.json")
           [[ $source =~ ^sha256:[0-9a-f]{64}$ ]]
           docker tag "$source" "$destination"
-          docker push "$destination"
+          # GHCR occasionally answers "unknown blob" under parallel pushes; retry.
+          for attempt in 1 2 3; do
+            if docker push "$destination"; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "push attempt $attempt failed; retrying" >&2
+            sleep 15
+          done
       # Reports are best-effort only: publish derives everything from the
       # registry refs, so a full account artifact quota (other repos share
       # it) must not fail the leg.
