@@ -4,7 +4,7 @@
 
 ## Образы и запуск
 
-Семейство: `ghcr.io/thelastofcats/postgres-backup-client:{15,16,17,18}`, `linux/amd64` и `linux/arm64`. Тег — major клиента, **не** версия сервера, выбираемая автоматически. Используйте тот же major, что у source и restore target. Тега `latest` нет. Репозиторий private; не предполагайте анонимный доступ к GHCR. Для private package нужен `podman login ghcr.io` с разрешением `read:packages`.
+Образ: `ghcr.io/thelastofcats/postgres-backup-client:19`, `linux/amd64` и `linux/arm64`. Тег — major клиента: всегда новейший поддерживаемый. `pg_dump` новейшего major дампит серверы всех версий не выше себя, поэтому клиент один на серверы 15–19 (кросс-версиионные пары проверяются в smoke). Тега `latest` нет. Репозиторий private; не предполагайте анонимный доступ к GHCR. Для private package нужен `podman login ghcr.io` с разрешением `read:packages`.
 
 ```sh
 mkdir -p backups
@@ -15,7 +15,7 @@ podman run -d --name pgbackup --cap-drop=ALL \
   -e POSTGRES_USER=backup -e POSTGRES_PASSWORD_FILE=/run/secrets/pg-password \
   -v "$PWD/pg-password:/run/secrets/pg-password:ro" \
   -e SCHEDULE='0 2 * * *' -e TZ=UTC \
-  ghcr.io/thelastofcats/postgres-backup-client:18
+  ghcr.io/thelastofcats/postgres-backup-client:19
 ```
 
 Пример требует общей сети с `database` и доступного UID999 secret. На SELinux-хостах задайте соответствующую метку mount. Bind mount должен быть POSIX filesystem с hardlinks/symlinks и правами записи/поиска; контейнер не делает chown пользовательских файлов. Поддерживается произвольный numeric UID/GID при заранее подходящих правах на backups/secrets. Не запускайте несколько контейнеров/ручных дампов одновременно в одном backup directory.
@@ -57,37 +57,36 @@ podman run -d --name pgbackup --cap-drop=ALL \
 
 ## Восстановление и проверка
 
-Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа того же major и отдельный пустой сервер того же major. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
+Default `.sql.gz`: `gzip -dc dump.sql.gz | psql -X -v ON_ERROR_STOP=1 ...`; custom/directory: `pg_restore --exit-on-error ...`. Для restore используйте клиент образа новейшего major и отдельный пустой сервер целевой версии. Cluster dump требует проверки ролей и конфликтов bootstrap admin. Extensions, locales и production-данные требуют отдельного пробного восстановления перед миграцией.
 
 Smoke fixtures ждут TCP-listener финального сервера: временный Unix-socket сервер официального entrypoint ещё не означает завершение инициализации.
 
 ```sh
 version=$(podman run --rm --pull=always -e GOTOOLCHAIN=local \
   docker.io/library/golang:alpine3.24 go list -m -f '{{.Version}}' github.com/aptible/supercronic@latest)
-for major in 15 16 17 18; do
-  podman build --pull=always --no-cache --build-arg PG_MAJOR="$major" \
-    --build-arg SUPERCRONIC_VERSION="$version" -t "localhost/postgres-backup-client:$major" .
-  CONTAINER_ENGINE=podman BACKUP_IMAGE="localhost/postgres-backup-client:$major" \
-    TEST_PG_MAJOR="$major" bash tests/smoke.sh
-done
+major=19
+podman build --pull=always --no-cache --build-arg PG_MAJOR="$major" \
+  --build-arg SUPERCRONIC_VERSION="$version" -t "localhost/postgres-backup-client:$major" .
+CONTAINER_ENGINE=podman BACKUP_IMAGE="localhost/postgres-backup-client:$major" \
+  TEST_PG_MAJOR="$major" bash tests/smoke.sh
 ```
 
 Builder — `golang:alpine3.24`, static `CGO_ENABLED=0`, `GOTOOLCHAIN=local`, штатная checksum verification. Runtime — `debian:trixie-slim`, подписанный официальный PGDG с проверенным fingerprint. Только один client major, UID/GID999, без Go/toolchain/server/HTTP listener. Fresh builds получают обновления patch-пакетов; смена Debian/Alpine ветки требует осознанной миграции. Floating build inputs не обещают bit-for-bit reproduction по git SHA; resolved Supercronic version и Go buildinfo включены в image под `/usr/share/postgres-backup-client/`. MIT/license notices зависимостей сохранены там же.
 
 ## Автоматические сборки и отчёты
 
-GitHub Actions запускает восемь build → same-major restore smoke → Trivy jobs: 15–18 × amd64/arm64. PR ничего не публикует. Push в main, ручной запуск и ежедневный `23 4 * * *` UTC публикуют только после успеха всей матрицы. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
+GitHub Actions запускает две build → smoke → Trivy jobs: клиент 19 × amd64/arm64 (arm64 — нативный arm64-раннер). Smoke включает same-major сценарии и кросс-версиионные проверки клиент 19 → серверы 15–18. PR ничего не публикует. Push в main, ручной запуск и еженедельный понедельничный `23 4 * * 1` UTC публикуют только после успеха обеих ног. Supercronic stable разрешается один раз на workflow; все builds используют одинаковую точную версию, свежий pull и no-cache. Официальные Actions закреплены commit SHA; Dependabot еженедельно обновляет только github-actions.
 
-Publishing загружает **проверенные Docker archives**, проверяет SHA256 и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Все четыре immutable multiarch manifests проверяются до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
+Verify-ноги после smoke и Trivy пушат проверенный образ в GHCR под run-scoped тэгом; publish читает манифесты обратно из реестра, сверяет digest'ы и не пересобирает images. Immutable tags: `<M>-<run_id>-<run_attempt>-<short_sha>`, промежуточные architecture tags имеют suffix `-amd64`/`-arm64`. Immutable multiarch manifest проверяется до продвижения moving tags. Запуски одной ветки сериализованы. При ошибке dependency/build/smoke/scan moving tags не продвигаются.
 
-Actions artifacts `image-<M>-<architecture>` содержат `image.tar`, `smoke.log`, полный `report.json`, `gate.json`, image inspect, Trivy/DB identity и `metadata.txt` с resolved Supercronic, Go buildinfo и pg_dump version. Artifact `published-digests` содержит фактические registry digests architecture images и multiarch manifests. Image artifacts хранятся 14 дней, digest reports — 90 дней; immutable registry tags остаются ссылками на опубликованный результат.
+Actions artifacts содержат отчёты verify (`smoke.log`, полный `report.json`, `gate.json`, image inspect, Trivy/DB identity, `metadata.txt` с resolved Supercronic, Go buildinfo и pg_dump version) без `image.tar`: проверенный образ уже в GHCR по digest. Загрузка отчётов best-effort и не может сорвать публикацию. Artifact `published-digests` содержит фактические registry digests architecture images и multiarch manifests. Отчёты хранятся 7 дней, digest reports — 90 дней; immutable registry tags остаются ссылками на опубликованный результат.
 
 Полный Trivy report включает OS и library/Go findings всех severity, включая unfixed. Publication gate запрещает только HIGH/CRITICAL с доступным исправлением: `--ignore-unfixed --exit-code 1`. Ignore/VEX-файлов нет. Успех gate **не означает ноль CVE** и не заменяет анализ применимости. Например, локальная проверка первоначального runtime обнаружила 416 findings (109 HIGH без исправления), а в сравниваемом upstream 18 — 1114 (194 исправляемых HIGH/CRITICAL); числа зависят от image digest и версии vulnerability DB, не являются классификацией отчёта Arcane.
 
 ```sh
-CONTAINER_ENGINE=podman BACKUP_IMAGE=localhost/postgres-backup-client:18 \
+CONTAINER_ENGINE=podman BACKUP_IMAGE=localhost/postgres-backup-client:19 \
   COMPARE_IMAGE=docker.io/prodrigestivill/postgres-backup-local:18 \
-  SCAN_OUTPUT_DIR=artifacts/scans/18 bash tests/scan.sh
+  SCAN_OUTPUT_DIR=artifacts/scans/19 bash tests/scan.sh
 ```
 
 `COMPARE_IMAGE` необязателен. Script сохраняет точные Docker archives, разрешает официальный Trivy image в один digest и использует одну downloaded DB для обоих images, полных reports и gate. `comparison.txt` сопоставляет severity, fixed/unfixed и пакеты. Полные отчёты остаются и при отказе gate; gate применяется только к новому image.

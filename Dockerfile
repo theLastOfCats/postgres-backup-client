@@ -16,13 +16,13 @@ RUN apk add --no-cache curl gnupg && \
     test "$(gpg --batch --show-keys --with-colons /out/pgdg.asc | awk -F: '$1 == "pub" {primary=1; next} primary && $1 == "fpr" {print $10; exit}')" = B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8
 
 FROM docker.io/library/debian:trixie-slim
-ARG PG_MAJOR=18
+ARG PG_MAJOR=19
 ARG VCS_REF=unknown
 LABEL org.opencontainers.image.source="https://github.com/theLastOfCats/postgres-backup-client" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.licenses="MIT"
 RUN set -eu; \
-    case "$PG_MAJOR" in 15|16|17|18) ;; *) echo 'PG_MAJOR must be 15, 16, 17 or 18' >&2; exit 1;; esac; \
+    case "$PG_MAJOR" in 15|16|17|18|19) ;; *) echo 'PG_MAJOR must be 15, 16, 17, 18 or 19' >&2; exit 1;; esac; \
     apt-get update; \
     apt-get upgrade -y; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \

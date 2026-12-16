@@ -6,7 +6,9 @@ on:
     branches: [main]
   workflow_dispatch:
   schedule:
-    - cron: '23 4 * * *'
+    # Weekly full-matrix publish: the daily rebuild of identical client
+    # images burned ~4,300 runner-minutes/month vs 2,000 free.
+    - cron: '23 4 * * 1'
 
 permissions:
   contents: read
@@ -32,11 +34,16 @@ jobs:
 
   verify:
     needs: resolve
-    runs-on: ubuntu-latest
+    # Native arm64 runners: same per-minute price class as x64 but no QEMU
+    # emulation tax on the slowest legs.
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
+      # Single newest client: pg_dump N dumps all servers <= N, so side
+      # majors only re-test the same client against its own server.
+      # Cross-version coverage lives in tests/smoke.sh instead.
       matrix:
-        major: [15, 16, 17, 18]
+        major: [19]
         arch: [amd64, arm64]
     permissions:
       contents: read
@@ -44,7 +51,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up QEMU
-        if: matrix.arch == 'arm64'
+        if: matrix.arch == 'arm64' && runner.arch == 'X64'
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - name: Build image

@@ -18,7 +18,7 @@ mkdir -p artifacts
 # needs no artifact handoff: refs are predictable from the run identity, and
 # digests are read back from the registry as the source of truth.
 declare -A refs
-for major in 15 16 17 18; do
+for major in 19; do
   for arch in amd64 arm64; do
     ref="$IMAGE:$major-$suffix-$arch"
     manifest_digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
@@ -33,7 +33,7 @@ done
 # All immutable multiarch manifests precede promotion, so a failed matrix or
 # incomplete manifest cannot advance a tag.
 declare -A manifests
-for major in 15 16 17 18; do
+for major in 19; do
   immutable="$IMAGE:$major-$suffix"
   docker buildx imagetools create --tag "$immutable" \
     "${refs[$major-amd64]}" "${refs[$major-arm64]}"
@@ -45,7 +45,7 @@ for major in 15 16 17 18; do
   printf '%s %s\n' "$immutable" "$digest" | tee -a "$report"
 done
 
-for major in 15 16 17 18; do
+for major in 19; do
   immutable="$IMAGE:$major-$suffix"
   moving="$IMAGE:$major"
   docker buildx imagetools create --tag "$moving" "$immutable"
