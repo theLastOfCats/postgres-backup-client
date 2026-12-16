@@ -45,7 +45,7 @@ runclient() { "$engine" run --rm --network "$network" -v "$volume:/work" "$@"; }
 "$engine" network create "$network" >/dev/null
 "$engine" volume create "$volume" >/dev/null
 "$engine" volume create "$hooksvol" >/dev/null
-runclient --user 0 "$image" bash -c 'mkdir -p /work/{plain,custom,directory,cluster,schedule,arbitrary,secrets,hooks,control}; chmod 777 /work /work/{plain,custom,directory,cluster,schedule,arbitrary,control}; cp -a /hooks/. /work/hooks/; chmod 755 /work/hooks; chown 999:999 /work/secrets; chmod 700 /work/secrets'
+runclient --user 0 "$image" bash -c 'mkdir -p /work/{plain,custom,directory,cluster,schedule,arbitrary,secrets,hooks,control,transition}; chmod 777 /work /work/{plain,custom,directory,cluster,schedule,arbitrary,control,transition}; cp -a /hooks/. /work/hooks/; chmod 755 /work/hooks; chown 999:999 /work/secrets; chmod 700 /work/secrets'
 for spec in "$source:source:source_admin" "$target:target:target_admin"; do
   IFS=: read -r name alias admin <<<"$spec"
   containers+=("$name")
@@ -130,8 +130,10 @@ backup directory -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_SUFFIX=.dir
 restore_format directory directory
 note 'Checking latest pointer transitions between plain, directory hardlink and symlink'
 backup transition -e POSTGRES_DB=alpha
+sleep 1
 backup transition -e POSTGRES_DB=alpha -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_LATEST_TYPE=hardlink
 runclient "$image" bash -ec 'test -d /work/transition/last/alpha-latest.sql.gz; test ! -L /work/transition/last/alpha-latest.sql.gz'
+sleep 1
 backup transition -e POSTGRES_DB=alpha -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_LATEST_TYPE=symlink
 runclient "$image" bash -ec 'test -L /work/transition/last/alpha-latest.sql.gz'
 note 'Restoring cluster into a server with a different administrator'
