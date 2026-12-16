@@ -118,11 +118,11 @@ for DB in ${POSTGRES_DBS}; do
       esac
       dir="${BACKUP_DIR}/${category}"
       latest="${dir}/${DB}-latest${BACKUP_SUFFIX}"
-      # A previous directory-format hardlink tree cannot be replaced by ln -f.
-      if [ -d "$latest" ] && [ ! -L "$latest" ]; then
-        rm -rf -- "$latest"
-      fi
       if [ "${BACKUP_LATEST_TYPE}" = symlink ]; then
+        # ln cannot replace an existing directory (e.g. from a hardlink run).
+        if [ -d "$latest" ] && [ ! -L "$latest" ]; then
+          rm -rf -- "$latest"
+        fi
         ln -sfnT -- "$filename" "$latest"
       elif [ -d "${dir}/${filename}" ]; then
         # Directories cannot be hardlinked; make a tree of hardlinked files.
@@ -137,6 +137,10 @@ for DB in ${POSTGRES_DBS}; do
         mv -T -- "$newlatest" "$latest"
         newdir=""
       else
+        # ln -f cannot replace an existing directory either.
+        if [ -d "$latest" ] && [ ! -L "$latest" ]; then
+          rm -rf -- "$latest"
+        fi
         ln -fT -- "${dir}/${filename}" "$latest"
       fi
     done
