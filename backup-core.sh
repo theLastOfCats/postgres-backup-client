@@ -131,7 +131,8 @@ for DB in ${POSTGRES_DBS}; do
         newdir=$newlatest
         rm -rf -- "$newlatest"
         cp -al -- "${dir}/${filename}" "$newlatest"
-        if [ -d "$latest" ] && [ ! -L "$latest" ]; then
+        # Replace whatever was there (tree, plain file, or symlink).
+        if [ -e "$latest" ] || [ -L "$latest" ]; then
           rm -rf -- "$latest"
         fi
         mv -T -- "$newlatest" "$latest"

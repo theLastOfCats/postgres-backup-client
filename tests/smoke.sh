@@ -128,6 +128,12 @@ backup custom -e POSTGRES_EXTRA_OPTS=-Fc -e BACKUP_SUFFIX=.dump
 restore_format custom custom
 backup directory -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_SUFFIX=.dir
 restore_format directory directory
+note 'Checking latest pointer transitions between plain, directory hardlink and symlink'
+backup transition -e POSTGRES_DB=alpha
+backup transition -e POSTGRES_DB=alpha -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_LATEST_TYPE=hardlink
+runclient "$image" bash -ec 'test -d /work/transition/last/alpha-latest.sql.gz; test ! -L /work/transition/last/alpha-latest.sql.gz'
+backup transition -e POSTGRES_DB=alpha -e POSTGRES_EXTRA_OPTS=-Fd -e BACKUP_LATEST_TYPE=symlink
+runclient "$image" bash -ec 'test -L /work/transition/last/alpha-latest.sql.gz'
 note 'Restoring cluster into a server with a different administrator'
 backup cluster -e POSTGRES_DB=postgres -e POSTGRES_CLUSTER=TRUE -e POSTGRES_EXTRA_OPTS=
 for db in alpha beta; do sqltarget postgres "DROP DATABASE $db" >/dev/null; done
