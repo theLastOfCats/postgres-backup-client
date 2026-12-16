@@ -63,11 +63,22 @@ jobs:
           SUPERCRONIC_VERSION: ${{ needs.resolve.outputs.supercronic_version }}
         run: |
           set -euo pipefail
-          docker buildx build --platform "linux/$ARCH" --pull --no-cache --load \
-            --build-arg "PG_MAJOR=$MAJOR" \
-            --build-arg "SUPERCRONIC_VERSION=$SUPERCRONIC_VERSION" \
-            --build-arg "VCS_REF=$GITHUB_SHA" \
-            --tag "backup-test:$MAJOR-$ARCH" .
+          # --provenance=false --sbom=false: publish.sh reads a single-arch
+          # manifest (.config.digest); an attestation index would break it.
+          # Retries absorb transient Docker Hub 429s on shared runner IPs.
+          for attempt in 1 2 3; do
+            if docker buildx build --platform "linux/$ARCH" --pull --no-cache --load \
+              --provenance=false --sbom=false \
+              --build-arg "PG_MAJOR=$MAJOR" \
+              --build-arg "SUPERCRONIC_VERSION=$SUPERCRONIC_VERSION" \
+              --build-arg "VCS_REF=$GITHUB_SHA" \
+              --tag "backup-test:$MAJOR-$ARCH" .; then
+              break
+            fi
+            if [ "$attempt" = 3 ]; then exit 1; fi
+            echo "build attempt $attempt failed; retrying" >&2
+            sleep 15
+          done
       - name: Smoke test
         env:
           MAJOR: ${{ matrix.major }}

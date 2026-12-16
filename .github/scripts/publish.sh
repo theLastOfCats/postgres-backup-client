@@ -18,6 +18,7 @@ mkdir -p artifacts
 # needs no artifact handoff: refs are predictable from the run identity, and
 # digests are read back from the registry as the source of truth.
 declare -A refs
+declare -A manifest_digests
 for major in 15 16 17 18 19; do
   for arch in amd64 arm64; do
     ref="$IMAGE:$major-$suffix-$arch"
@@ -26,6 +27,7 @@ for major in 15 16 17 18 19; do
     config_digest=$(docker buildx imagetools inspect "$ref" --raw | jq -r '.config.digest')
     [[ $config_digest =~ ^sha256:[0-9a-f]{64}$ ]]
     refs["$major-$arch"]=$ref
+    manifest_digests["$major-$arch"]=$manifest_digest
     printf '%s %s\n' "$ref" "$manifest_digest" | tee -a "$report"
   done
 done
@@ -36,7 +38,7 @@ declare -A manifests
 for major in 15 16 17 18 19; do
   immutable="$IMAGE:$major-$suffix"
   docker buildx imagetools create --tag "$immutable" \
-    "${refs[$major-amd64]}" "${refs[$major-arm64]}"
+    "$IMAGE@${manifest_digests[$major-amd64]}" "$IMAGE@${manifest_digests[$major-arm64]}"
   digest=$(docker buildx imagetools inspect "$immutable" --format '{{.Manifest.Digest}}')
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
   docker buildx imagetools inspect "$immutable" --raw |
@@ -48,7 +50,7 @@ done
 for major in 15 16 17 18 19; do
   immutable="$IMAGE:$major-$suffix"
   moving="$IMAGE:$major"
-  docker buildx imagetools create --tag "$moving" "$immutable"
+  docker buildx imagetools create --tag "$moving" "$IMAGE@${manifests[$major]}"
   digest=$(docker buildx imagetools inspect "$moving" --format '{{.Manifest.Digest}}')
   [[ $digest =~ ^sha256:[0-9a-f]{64}$ ]]
   [[ $digest == "${manifests[$major]}" ]]

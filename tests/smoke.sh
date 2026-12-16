@@ -72,15 +72,16 @@ done
 sqlsource postgres 'CREATE ROLE smoke_source_role LOGIN' >/dev/null
 sqltarget postgres 'CREATE ROLE source_admin NOLOGIN' >/dev/null
 note 'Checking image identity and clients'
-runclient "$image" bash -ec '
+versions=$(runclient "$image" bash -ec '
   test "$(id -u):$(id -g)" = 999:999
   for p in postgres initdb go go-cron; do ! command -v "$p"; done
   test "$(awk "/^CapEff:/ {print \$2}" /proc/self/status)" = 0000000000000000
   for p in pg_dump pg_restore; do "$p" --version; done
-' | while read -r line; do [[ $line =~ ^pg_(dump|restore)\ \(PostgreSQL\)\ ${major}([.]|$) ]] || fail "unexpected client version: $line"; done
+')
+[[ $(printf '%s\n' "$versions" | grep -c .) == 2 ]] || fail "expected exactly pg_dump and pg_restore versions, got: $versions"
+printf '%s\n' "$versions" | while read -r line; do [[ $line =~ ^pg_(dump|restore)\ \(PostgreSQL\)\ ${major}([.]|$) ]] || fail "unexpected client version: $line"; done
 base=(-e POSTGRES_HOST=source -e POSTGRES_USER=source_admin -e POSTGRES_PASSWORD=server-secret -e POSTGRES_DB=alpha,beta)
 backup() { local dir=$1; shift; runclient "${base[@]}" -e BACKUP_DIR="/work/$dir" "$@" "$image" /backup.sh; }
-client_sql() { local db=$1; shift; runclient -e PGPASSWORD=server-secret "$image" psql -X -v ON_ERROR_STOP=1 -h target -U target_admin -d "$db" "$@"; }
 reset_target() { for db in alpha beta; do sqltarget postgres "DROP DATABASE IF EXISTS $db" >/dev/null; sqltarget postgres "CREATE DATABASE $db" >/dev/null; done; }
 assert_data() { local db; for db in alpha beta; do [[ $(sqltarget "$db" 'SELECT payload FROM public.backup_probe WHERE id=1') == client-only-ok ]] || fail "restored data mismatch ($db)"; done; }
 restore_format() {
@@ -113,7 +114,7 @@ runclient "$image" test ! -e /work/plain/last
 note 'Checking readiness timeout leaves existing backups intact'
 runclient "${base[@]}" -e POSTGRES_HOST=127.0.0.1 -e POSTGRES_PORT=1 \
   -e BACKUP_DIR=/work/plain -e BACKUP_WAIT_TIMEOUT=2 -e BACKUP_KEEP_DAYS=0 "$image" bash -o pipefail -ec '
-    touch -d "2 days ago" /work/plain/daily/alpha-expired.sql.gz
+    touch -d "2 days ago" /work/plain/daily/alpha-20000101.sql.gz
     inventory() { find /work/plain -mindepth 2 -printf "%p %y %i %s %T@ %l\n" | sort; }
     before=$(inventory)
     if /backup.sh; then echo "Backup accepted an offline PostgreSQL endpoint" >&2; exit 1; fi
@@ -144,10 +145,14 @@ arbitrary_ready() { "$engine" exec "$arbitrary" /healthcheck.sh >/dev/null 2>&1 
 wait_for 60 arbitrary_ready
 "$engine" exec "$arbitrary" bash -ec 'test "$(id -u):$(id -g)" = 12345:12345; test -w /tmp/pgbackup-state'
 "$engine" stop -t 30 "$arbitrary" >/dev/null
-runclient --user 999:999 "$image" bash -ec 'printf "alpha beta\n" > /work/secrets/db; printf "source\n" > /work/secrets/host; printf "5432\n" > /work/secrets/port; printf "source_admin\n" > /work/secrets/user; printf "server-secret\n" > /work/secrets/password; printf "source:5432:*:source_admin:server-secret\n" > /work/secrets/passfile; chmod 600 /work/secrets/*'
+runclient --user 999:999 "$image" bash -ec 'printf "alpha,beta\n" > /work/secrets/db; printf "source\n" > /work/secrets/host; printf "5432\n" > /work/secrets/port; printf "source_admin\n" > /work/secrets/user; printf "server-secret\n" > /work/secrets/password; printf "source:5432:*:source_admin:server-secret\n" > /work/secrets/passfile; chmod 600 /work/secrets/*'
 secretbase=(-e POSTGRES_HOST=ignored.invalid -e POSTGRES_PORT=1 -e POSTGRES_HOST_FILE=/work/secrets/host -e POSTGRES_PORT_FILE=/work/secrets/port -e POSTGRES_DB_FILE=/work/secrets/db -e POSTGRES_USER_FILE=/work/secrets/user -e BACKUP_DIR=/work/plain)
 runclient "${secretbase[@]}" -e POSTGRES_PASSWORD_FILE=/work/secrets/password "$image" /backup.sh
 runclient "${secretbase[@]}" -e POSTGRES_PASSFILE_STORE=/work/secrets/passfile "$image" /backup.sh
+if runclient "${base[@]}" -e POSTGRES_DB= -e BACKUP_DIR=/work/plain "$image" /backup.sh; then fail 'empty POSTGRES_DB was accepted'; fi
+runclient --user 999:999 "$image" bash -ec 'printf "" > /work/secrets/dbempty'
+if runclient "${secretbase[@]}" -e POSTGRES_DB_FILE=/work/secrets/dbempty -e POSTGRES_PASSWORD_FILE=/work/secrets/password "$image" /backup.sh; then fail 'empty POSTGRES_DB_FILE was accepted'; fi
+if runclient "${base[@]}" -e BACKUP_KEEP_WEEKS=abc -e BACKUP_DIR=/work/plain "$image" /backup.sh; then fail 'invalid BACKUP_KEEP_WEEKS was accepted'; fi
 if runclient --user 12345:12345 "${secretbase[@]}" -e POSTGRES_PASSWORD_FILE=/work/secrets/password "$image" /backup.sh; then fail 'unreadable secrets were accepted'; fi
 if runclient "${base[@]}" -e BACKUP_DIR=/work/plain "$image" bash -c 'touch /tmp/pgbackup-state; exec /backup.sh'; then fail 'state path conflict was accepted'; fi
 note 'Checking invalid schedules and supported descriptors'
@@ -196,14 +201,22 @@ runclient "$image" bash -ec '
 '
 runclient --user 0 -v "$hooksvol:/test-hooks" "$image" rm /test-hooks/10-first /test-hooks/20-second
 webargs=(-e WEBHOOK_URL=http://webhook:8080/general -e WEBHOOK_PRE_BACKUP_URL=http://webhook:8080/pre -e WEBHOOK_POST_BACKUP_URL=http://webhook:8080/post -e WEBHOOK_ERROR_URL=http://webhook:8080/error)
-runclient "$image" bash -ec 'for d in last daily weekly monthly; do mkdir -p "/work/schedule/$d"; echo sentinel > "/work/schedule/$d/alpha-expired.sql.gz"; touch -d "400 days ago" "/work/schedule/$d/alpha-expired.sql.gz"; done'
+runclient "$image" bash -ec '
+  mkdir -p /work/schedule/{last,daily,weekly,monthly}
+  touch -d "400 days ago" /work/schedule/last/alpha-20000101-000000.sql.gz /work/schedule/daily/alpha-20000101.sql.gz /work/schedule/weekly/alpha-200001.sql.gz /work/schedule/monthly/alpha-200001.sql.gz /work/schedule/last/alpha-extended-20000101-000000.sql.gz /work/schedule/daily/alpha-extended-20000101.sql.gz
+'
 backup schedule -e POSTGRES_DB=alpha -e BACKUP_KEEP_MINS=1 -e BACKUP_KEEP_DAYS=1 -e BACKUP_KEEP_WEEKS=1 -e BACKUP_KEEP_MONTHS=1 "${webargs[@]}"
 runclient "$image" bash -ec '
-  for d in last daily weekly monthly; do test ! -e "/work/schedule/$d/alpha-expired.sql.gz"; done
+  test ! -e /work/schedule/last/alpha-20000101-000000.sql.gz
+  test ! -e /work/schedule/daily/alpha-20000101.sql.gz
+  test ! -e /work/schedule/weekly/alpha-200001.sql.gz
+  test ! -e /work/schedule/monthly/alpha-200001.sql.gz
+  test -e /work/schedule/last/alpha-extended-20000101-000000.sql.gz
+  test -e /work/schedule/daily/alpha-extended-20000101.sql.gz
   f=$(readlink /work/schedule/last/alpha-latest.sql.gz); test -n "$f"; test -f "/work/schedule/last/$f"
   inode=$(stat -c %i "/work/schedule/last/$f")
   for d in daily weekly monthly; do f=$(readlink "/work/schedule/$d/alpha-latest.sql.gz"); test "$(stat -c %i "/work/schedule/$d/$f")" = "$inode"; done
-  for d in last daily weekly monthly; do echo sentinel > "/work/schedule/$d/alpha-expired.sql.gz"; touch -d "400 days ago" "/work/schedule/$d/alpha-expired.sql.gz"; done
+  touch -d "400 days ago" /work/schedule/last/alpha-20000101-000000.sql.gz /work/schedule/daily/alpha-20000101.sql.gz /work/schedule/weekly/alpha-200001.sql.gz /work/schedule/monthly/alpha-200001.sql.gz
   readlink /work/schedule/last/alpha-latest.sql.gz > /work/control/before
   stat -Lc %i /work/schedule/daily/alpha-latest.sql.gz > /work/control/daily-before
 '
@@ -213,17 +226,19 @@ sched="$prefix-schedule"; containers+=("$sched")
 "$engine" run -d --name "$sched" --network "$network" -v "$volume:/work" "${base[@]}" -e POSTGRES_DB=alpha -e BACKUP_DIR=/work/schedule -e BACKUP_ON_START=FALSE -e VALIDATE_ON_START=FALSE -e SCHEDULE='* * * * *' -e BACKUP_KEEP_MINS=1 -e BACKUP_KEEP_DAYS=1 -e BACKUP_KEEP_WEEKS=1 -e BACKUP_KEEP_MONTHS=1 "${webargs[@]}" "$image" >/dev/null
 unhealthy() { "$engine" exec "$sched" bash -c 'test -f /tmp/pgbackup-state/last-exit && ! /healthcheck.sh' >/dev/null 2>&1; }
 wait_for 100 unhealthy
-runclient "$image" bash -ec 'for d in last daily weekly monthly; do test -f "/work/schedule/$d/alpha-expired.sql.gz"; done; test "$(readlink /work/schedule/last/alpha-latest.sql.gz)" = "$(cat /work/control/before)"; test "$(stat -Lc %i /work/schedule/daily/alpha-latest.sql.gz)" = "$(cat /work/control/daily-before)"'
+runclient "$image" bash -ec 'test -f /work/schedule/last/alpha-20000101-000000.sql.gz; test -f /work/schedule/daily/alpha-20000101.sql.gz; test -f /work/schedule/weekly/alpha-200001.sql.gz; test -f /work/schedule/monthly/alpha-200001.sql.gz; test "$(readlink /work/schedule/last/alpha-latest.sql.gz)" = "$(cat /work/control/before)"; test "$(stat -Lc %i /work/schedule/daily/alpha-latest.sql.gz)" = "$(cat /work/control/daily-before)"'
 # Use local trust/socket authentication to restore the source password.
 "$engine" exec "$source" psql -X -v ON_ERROR_STOP=1 -U source_admin -d postgres -c "ALTER ROLE source_admin PASSWORD 'server-secret'" >/dev/null
 healthy() { "$engine" exec "$sched" /healthcheck.sh >/dev/null 2>&1; }
 wait_for 100 healthy
-runclient "$image" bash -ec 'for d in last daily weekly monthly; do test ! -e "/work/schedule/$d/alpha-expired.sql.gz"; done; test "$(readlink /work/schedule/last/alpha-latest.sql.gz)" != "$(cat /work/control/before)"'
+# Stop the scheduler before any restore work, so no further minute can add
+# webhook events and break the exact-count assertion below.
+"$engine" stop -t 30 "$sched" >/dev/null
+runclient "$image" bash -ec 'test ! -e /work/schedule/last/alpha-20000101-000000.sql.gz; test ! -e /work/schedule/daily/alpha-20000101.sql.gz; test ! -e /work/schedule/weekly/alpha-200001.sql.gz; test ! -e /work/schedule/monthly/alpha-200001.sql.gz; test -e /work/schedule/last/alpha-extended-20000101-000000.sql.gz; test -e /work/schedule/daily/alpha-extended-20000101.sql.gz; test "$(readlink /work/schedule/last/alpha-latest.sql.gz)" != "$(cat /work/control/before)"'
 sqltarget postgres 'DROP DATABASE alpha' >/dev/null
 sqltarget postgres 'CREATE DATABASE alpha' >/dev/null
 runclient -e PGPASSWORD=server-secret "$image" bash -o pipefail -c 'gzip -dc /work/schedule/last/alpha-latest.sql.gz | psql -X -v ON_ERROR_STOP=1 -h target -U target_admin -d alpha'
 [[ $(sqltarget alpha 'SELECT payload FROM backup_probe WHERE id=1') == client-only-ok ]] || fail 'scheduled dump did not restore'
-"$engine" stop -t 30 "$sched" >/dev/null
 "$engine" logs "$sched" 2>&1 | { ! grep -F 'server-secret'; } || fail 'password leaked in logs'
 "$engine" exec "$web" python -c 'import json,urllib.request; x=json.load(urllib.request.urlopen("http://localhost:8080/")); expected=[("/pre","pre-backup"),("/general","post-backup"),("/post","post-backup"),("/pre","pre-backup"),("/general","error"),("/error","error"),("/pre","pre-backup"),("/general","post-backup"),("/post","post-backup")]; actual=[(r["path"],r["body"].get("status")) for r in x]; assert actual == expected, actual; assert "server-secret" not in json.dumps(x)'
 # Status must be exactly zero and never contain credentials; malformed and missing are failures.

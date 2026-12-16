@@ -4,36 +4,36 @@
 
 # Possible actions: error, pre-backup, post-backup
 ACTION="${1}"
+
+# Never log webhook URLs: they usually embed a secret (path or ?token=).
+# --fail turns HTTP 4xx/5xx into a failure; every call is attempted and any
+# failure makes the whole hook fail (no masking by a later successful call).
+fail=0
+post_webhook() {
+  _url=$1
+  _status=$2
+  _label=$3
+  [ -n "${_url}" ] && [ "${_url}" != "**None**" ] || return 0
+  echo "Execute ${_label} webhook call"
+  # Intentional word splitting of WEBHOOK_EXTRA_ARGS.
+  # shellcheck disable=SC2086
+  curl -fsS --request POST --url "${_url}" --header 'Content-Type: application/json' \
+    --data "{\"status\": \"${_status}\"}" --max-time 10 --retry 5 --retry-all-errors \
+    ${WEBHOOK_EXTRA_ARGS} || fail=1
+}
+
 case "${ACTION}" in
   error)
-    if [ "${WEBHOOK_URL}" != "**None**" ]; then
-      echo "Execute error webhook call to ${WEBHOOK_URL}"
-      curl --request POST --url "${WEBHOOK_URL}" --header 'Content-Type: application/json' \
-        --data '{"status": "error"}' --max-time 10 --retry 5 ${WEBHOOK_EXTRA_ARGS}
-    fi
-    if [ "${WEBHOOK_ERROR_URL}" != "**None**" ]; then
-      echo "Execute error webhook call to ${WEBHOOK_ERROR_URL}"
-      curl --request POST --url "${WEBHOOK_ERROR_URL}" --header 'Content-Type: application/json' \
-        --data '{"status": "error"}' --max-time 10 --retry 5 ${WEBHOOK_EXTRA_ARGS}
-    fi
+    post_webhook "${WEBHOOK_URL}" error error
+    post_webhook "${WEBHOOK_ERROR_URL}" error error
     ;;
   pre-backup)
-    if [ "${WEBHOOK_PRE_BACKUP_URL}" != "**None**" ]; then
-      echo "Execute pre-backup webhook call to ${WEBHOOK_PRE_BACKUP_URL}"
-      curl --request POST --url "${WEBHOOK_PRE_BACKUP_URL}" --header 'Content-Type: application/json' \
-        --data '{"status": "pre-backup"}' --max-time 10 --retry 5 ${WEBHOOK_EXTRA_ARGS}
-    fi
+    post_webhook "${WEBHOOK_PRE_BACKUP_URL}" pre-backup pre-backup
     ;;
   post-backup)
-    if [ "${WEBHOOK_URL}" != "**None**" ]; then
-      echo "Execute post-backup webhook call to ${WEBHOOK_URL}"
-      curl --request POST --url "${WEBHOOK_URL}" --header 'Content-Type: application/json' \
-        --data '{"status": "post-backup"}' --max-time 10 --retry 5 ${WEBHOOK_EXTRA_ARGS}
-    fi
-    if [ "${WEBHOOK_POST_BACKUP_URL}" != "**None**" ]; then
-      echo "Execute post-backup webhook call to ${WEBHOOK_POST_BACKUP_URL}"
-      curl --request POST --url "${WEBHOOK_POST_BACKUP_URL}" --header 'Content-Type: application/json' \
-        --data '{"status": "post-backup"}' --max-time 10 --retry 5 ${WEBHOOK_EXTRA_ARGS}
-    fi
+    post_webhook "${WEBHOOK_URL}" post-backup post-backup
+    post_webhook "${WEBHOOK_POST_BACKUP_URL}" post-backup post-backup
     ;;
 esac
+
+exit "${fail}"

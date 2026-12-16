@@ -30,7 +30,7 @@ podman run -d --name pgbackup --cap-drop=ALL \
 | `POSTGRES_HOST`, `POSTGRES_HOST_FILE`, `POSTGRES_PORT`, `POSTGRES_PORT_FILE` | Host обязателен, port `5432`; файлы приоритетнее переменных и legacy linked-container address |
 | `POSTGRES_USER`, `POSTGRES_USER_FILE` | Пользователь обязателен; файл приоритетнее |
 | `POSTGRES_PASSWORD`, `POSTGRES_PASSWORD_FILE`, `POSTGRES_PASSFILE_STORE` | Password file приоритетнее passfile, затем прямая переменная, как upstream; passfile должен удовлетворять libpq permissions |
-| `POSTGRES_EXTRA_OPTS` | `-Z1`; поддержаны `-Fc`, `-Fd` и client flags (разделение по whitespace, не shell eval) |
+| `POSTGRES_EXTRA_OPTS` | `-Z1`; поддержаны `-Fc`, `-Fd` и client flags (разделение по whitespace, не shell eval); при `POSTGRES_CLUSTER=TRUE` значение по умолчанию несовместимо — `pg_dumpall` не знает `-Z`, задайте пустую строку |
 | `POSTGRES_CLUSTER` | `FALSE`; `TRUE` вызывает `pg_dumpall` и gzip, используйте совместимые extra opts |
 | `BACKUP_DIR`, `BACKUP_SUFFIX` | `/backups`, `.sql.gz`; suffix не определяет фактический формат |
 | `BACKUP_LATEST_TYPE` | `symlink`, `hardlink`, `none`; directory hardlink mode создаёт дерево hardlinked files |

@@ -54,9 +54,16 @@ scanner_user=(--user "$(id -u):$(id -g)")
 if [[ $engine_kind == podman ]]; then
   scanner_user+=(--userns=keep-id)
 fi
+trivy_opts=rw
+scan_opts=ro
+if [[ $engine_kind == podman ]]; then
+  # SELinux enforcing (Fedora/RHEL + podman) needs a private label, else EACCES.
+  trivy_opts+=',Z'
+  scan_opts+=',Z'
+fi
 trivy() {
   "$engine" run --rm "${scanner_user[@]}" \
-    -v "$cache:/trivy-cache:rw" -v "$output:/scan-input:ro" \
+    -v "$cache:/trivy-cache:$trivy_opts" -v "$output:/scan-input:$scan_opts" \
     "$scanner" "$@"
 }
 trivy --version > "$output/trivy-version.txt"

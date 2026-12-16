@@ -34,7 +34,10 @@ case "$schedule" in
 esac
 crontab=$(mktemp "$state/crontab.XXXXXX")
 printf '%s /backup.sh\n' "$schedule" > "$crontab"
-supercronic -test "$crontab"
+if ! supercronic -test "$crontab"; then
+  rm -f -- "$crontab"
+  exit 1
+fi
 mv -fT "$crontab" "$state/crontab"
 status=$(mktemp "$state/last-exit.XXXXXX")
 printf '0\n' > "$status"

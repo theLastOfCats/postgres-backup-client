@@ -24,7 +24,7 @@ LABEL org.opencontainers.image.source="https://github.com/theLastOfCats/postgres
 RUN set -eu; \
     case "$PG_MAJOR" in 15|16|17|18|19) ;; *) echo 'PG_MAJOR must be 15, 16, 17, 18 or 19' >&2; exit 1;; esac; \
     apt-get update; \
-    apt-get upgrade -y; \
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y; \
     DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       bash coreutils findutils gzip debianutils curl ca-certificates tzdata; \
     groupadd --gid 999 postgres; \
