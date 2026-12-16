@@ -74,14 +74,29 @@ jobs:
           set -euo pipefail
           CONTAINER_ENGINE=docker BACKUP_IMAGE="backup-test:$MAJOR-$ARCH" \
             SCAN_OUTPUT_DIR="artifacts/$MAJOR/$ARCH" bash tests/scan.sh
+      # PRs never reach publish, so shipping the ~72 MiB image.tar there only
+      # burns the account-wide artifact quota. Reports stay available.
+      - name: Upload reports
+        if: always() && github.event_name == 'pull_request'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: report-${{ matrix.major }}-${{ matrix.arch }}
+          path: |
+            artifacts/${{ matrix.major }}/${{ matrix.arch }}/
+            !artifacts/${{ matrix.major }}/${{ matrix.arch }}/image.tar
+            !artifacts/${{ matrix.major }}/${{ matrix.arch }}/compare-image.tar
+          if-no-files-found: warn
+          retention-days: 7
+      # Non-PR runs hand the exact scanned tar to publish in the same run, so
+      # one day of retention (plus deletion right after publish) is enough.
       - name: Upload reports and tested image
-        if: always()
+        if: always() && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.major }}-${{ matrix.arch }}
           path: artifacts/${{ matrix.major }}/${{ matrix.arch }}/
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   publish:
     if: github.event_name != 'pull_request'
@@ -90,6 +105,7 @@ jobs:
     permissions:
       contents: read
       packages: write
+      actions: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -114,3 +130,18 @@ jobs:
           path: artifacts/published-digests.txt
           if-no-files-found: warn
           retention-days: 90
+      # The tars have served their purpose once the digests are published;
+      # freeing them here keeps storage at one run's worth instead of
+      # whatever the retention window accumulates. On publish failure the
+      # step is skipped and retention-days: 1 bounds the leak to a day.
+      - name: Delete tested image artifacts
+        if: success()
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/artifacts" \
+            --jq '.artifacts[] | select(.name | startswith("image-")) | .id' |
+          while read -r id; do
+            gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/artifacts/$id"
+          done
